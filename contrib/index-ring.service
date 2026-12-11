@@ -1,0 +1,15 @@
+[Unit]
+Description=Index ring (Pebble Index 01 notes for T3 KOde and KO Beeper)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/dev/index-ring
+ExecStart=/usr/bin/env python3 -m indexring --env %h/dev/index-ring/.env
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
