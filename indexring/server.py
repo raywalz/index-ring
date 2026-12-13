@@ -3,7 +3,7 @@
 - The webhook (RING_PORT): POST /ring from the Pebble app, signed. Publish this one to
   the tailnet (tailscale serve); the phone reaches it from there.
 - The apps' side (RING_API_PORT): GET /v1/ring?app=NAME&after=N&timeout=S for the
-  bridges on this machine. Keep it unpublished: it hands out what you said.
+  bridges on this machine, and GET/POST /v1/settings ({"transcriber": "openai"|"phone"}). Keep it unpublished: it hands out what you said.
 """
 
 from __future__ import annotations
@@ -68,6 +68,8 @@ def serve_api(ring: Ring, host: str, port: int) -> ThreadingHTTPServer:
             q = parse_qs(url.query)
             if url.path.rstrip("/") == "/v1/health":
                 return _send(self, 200, {"ok": True, "transcribes": "openai" if ring.transcribe else "app"})
+            if url.path.rstrip("/") == "/v1/settings":
+                return _send(self, 200, ring.settings())
             if url.path.rstrip("/") != "/v1/ring":
                 return _send(self, 404, {"error": "not found"})
             try:
@@ -77,6 +79,16 @@ def serve_api(ring: Ring, host: str, port: int) -> ThreadingHTTPServer:
                 return _send(self, 400, {"error": "after and timeout are numbers"})
             app = (q.get("app") or [""])[0][:40]
             _send(self, 200, ring.wait(after, timeout, app))
+
+        def do_POST(self):
+            if urlsplit(self.path).path.rstrip("/") != "/v1/settings":
+                return _send(self, 404, {"error": "not found"})
+            try:
+                n = int(self.headers.get("content-length") or 0)
+                body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+                return _send(self, 200, ring.set_transcriber(str(body.get("transcriber", ""))))
+            except (ValueError, AttributeError) as e:
+                return _send(self, 400, {"error": str(e)})
 
         def log_message(self, fmt, *args):
             log.debug("%s %s", self.address_string(), fmt % args)

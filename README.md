@@ -12,8 +12,15 @@ Python 3.10+, standard library only.
 
 ## What it does with a note
 
-- The words become a `text` event. With `OPENAI_API_KEY` set, the recording is
-  transcribed with OpenAI; otherwise the Pebble app's transcription is used.
+- The words become a `text` event. Whose words is a setting, **Ring transcription** in
+  T3 KOde's or KO Beeper's settings (shared: changing it in one changes it for both):
+  - **OpenAI** (the default, with `OPENAI_API_KEY` set): the recording is transcribed
+    with OpenAI. If OpenAI fails, the phone's transcription is used, if the note has one.
+  - **iPhone**: the Pebble app's own transcription. A note without one (the app set to
+    send only the recording) is transcribed with OpenAI instead.
+
+  For the iPhone's words, set the Pebble app's **What to send** to the recording *and*
+  the transcription. The log says whose words each note used, and how long it took.
 - A note ending in "send it" adds a `send`. Double-click and hold (the
   `double-click-hold` trigger) always adds a `send` with `steer: true`: send now.
 - "Scratch that" (or "clear it", "start over") is a `clear`.
@@ -31,7 +38,7 @@ Two loopback listeners:
 | Port | What | Who reaches it |
 |------|------|----------------|
 | `RING_PORT` (8792) | `POST /ring`, the signed webhook | the phone, through `tailscale serve --bg --https=8448 http://127.0.0.1:8792` |
-| `RING_API_PORT` (8793) | `GET /v1/ring?app=NAME&after=N&timeout=S` | the bridges on this machine; don't publish it |
+| `RING_API_PORT` (8793) | `GET /v1/ring?app=NAME&after=N&timeout=S`, `GET`/`POST /v1/settings` | the bridges on this machine; don't publish it |
 
 In the Pebble app, set each gesture's webhook to `https://<machine>.<tailnet>.ts.net:8448/ring`,
 turn on Sign requests, and use `RING_WEBHOOK_SECRET` as the signing secret.
@@ -44,6 +51,11 @@ As a user service: `cp contrib/index-ring.service ~/.config/systemd/user/` and
 `GET /v1/ring?app=beeper&after=N&timeout=0` returns `{"events": [...], "last": M}`.
 Pass `M` as `after` next time. Events another app took aren't returned; an app's own
 events come back until its `after` passes them, in case a reply was lost.
+
+`GET /v1/settings` returns `{"transcriber": "openai"|"phone", "openai": true,
+"phone_text_seen": false}` (`phone_text_seen`: whether the last note had the phone's
+transcription; `null` before the first). `POST /v1/settings` with `{"transcriber": "phone"}`
+changes it; it's kept in `state.json` (`RING_STATE`) across restarts.
 
 ## Tests
 

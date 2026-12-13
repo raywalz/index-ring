@@ -44,13 +44,14 @@ def main() -> None:
         raise SystemExit("Set RING_WEBHOOK_SECRET (32+ characters), the signing secret in the Pebble app.")
     ring = Ring(secret, openai_key=env.get("OPENAI_API_KEY", "").strip(),
                 openai_model=env.get("RING_OPENAI_MODEL", "") or "gpt-transcribe",
-                language=env.get("RING_LANGUAGE", "") or "en")
+                language=env.get("RING_LANGUAGE", "") or "en",
+                state_path=Path(env.get("RING_STATE", "") or REPO / "state.json"))
     port, api_port = int(env.get("RING_PORT", "8792")), int(env.get("RING_API_PORT", "8793"))
     hook = serve_webhook(ring, "127.0.0.1", port)
     api = serve_api(ring, "127.0.0.1", api_port)
     threading.Thread(target=hook.serve_forever, daemon=True, name="webhook").start()
     logging.info("webhook: POST /ring on 127.0.0.1:%d; apps: GET /v1/ring on 127.0.0.1:%d; %s transcribes",
-                 port, api_port, "OpenAI" if ring.transcribe else "the Pebble app")
+                 port, api_port, "the phone" if ring.transcriber == "phone" or not ring.transcribe else "OpenAI")
     try:
         api.serve_forever()
     except KeyboardInterrupt:

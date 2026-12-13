@@ -2,9 +2,11 @@
 
 Hold the ring's button and talk: the Pebble app on your phone POSTs the note here, as a
 recording, its own transcription, or both (multipart/form-data, signed with HMAC-SHA256;
-the format is INDEX_WEBHOOK_API.md in github.com/coredevices/mobileapp). With an OpenAI key,
-a recording is transcribed with OpenAI (better than the app's); otherwise the app's
-transcription is used.
+the format is INDEX_WEBHOOK_API.md in github.com/coredevices/mobileapp). Whose words to
+use is a setting the apps can change (settings()/set_transcriber()): "openai" transcribes
+the recording with OpenAI, falling back to the phone's transcription if OpenAI fails;
+"phone" uses the phone's own transcription (the Pebble app's, on the iPhone), falling back
+to OpenAI when a note comes without one.
 
 Each note becomes events: "text" for the words, "send" when the note ends with "send it",
 or with "steer": true when it came from the ring's other gesture (double-click and hold:
@@ -17,12 +19,15 @@ note goes to that app and to no other, even one opened a minute later.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import email.parser
 import email.policy
 import hashlib
 import hmac
 import json
 import logging
+import os
 import re
 import secrets
 import threading
@@ -37,6 +42,7 @@ SKEW = 300  # seconds a signed request's timestamp may be off
 KEEP_EVENTS = 600.0  # a note waits this long for an app to pick it up
 KEEP_DELIVERIES = 3600.0  # the app retries a failed delivery for about 10 minutes
 SEND_TRIGGER = "double-click-hold"
+TRANSCRIBERS = ("openai", "phone")
 TRANSCRIBE_URL = "https://api.openai.com/v1/audio/transcriptions"
 _CLEAR = re.compile(r"^\W*(scratch that|clear it|start over)\W*$", re.I)
 _SEND_IT = re.compile(r"^(.*?)[\s,.;:!?-]*\bsend it\W*$", re.I | re.S)
@@ -52,7 +58,8 @@ def split_send(speech: str) -> tuple[str, bool]:
 
 class Ring:
     def __init__(self, secret: str, clock=time.time, openai_key: str = "",
-                 openai_model: str = "gpt-transcribe", language: str = "en", transcribe=None):
+                 openai_model: str = "gpt-transcribe", language: str = "en", transcribe=None,
+                 state_path: Path | None = None):
         self.key = secret.strip().encode()
         self.clock = clock
         self.openai_key = openai_key
@@ -64,6 +71,37 @@ class Ring:
         self.events: list[dict] = []  # each with "app": the app that claimed it, or None
         self.deliveries: dict[str, float] = {}
         self.last_n = 0
+        # The apps' settings, kept across restarts in state_path (if given).
+        self.state_path = state_path
+        self.transcriber = "openai"
+        self.phone_text_seen: bool | None = None  # did the last note have the phone's words?
+        if state_path and state_path.is_file():
+            try:
+                saved = json.loads(state_path.read_text())
+                if saved.get("transcriber") in TRANSCRIBERS:
+                    self.transcriber = saved["transcriber"]
+            except (OSError, ValueError) as e:
+                log.warning("couldn't read %s: %s", state_path, e)
+
+    # ---- settings ---------------------------------------------------------------
+
+    def settings(self) -> dict:
+        """What the apps show: whose words are used, and whether the last note had the
+        phone's (false: the Pebble app is set to send only the recording)."""
+        return {"transcriber": self.transcriber, "openai": self.transcribe is not None,
+                "phone_text_seen": self.phone_text_seen}
+
+    def set_transcriber(self, name: str) -> dict:
+        if name not in TRANSCRIBERS:
+            raise ValueError(f"transcriber is one of {', '.join(TRANSCRIBERS)}")
+        with self.cond:
+            self.transcriber = name
+            if self.state_path:
+                tmp = self.state_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"transcriber": name}) + "\n")
+                os.replace(tmp, self.state_path)
+        log.info("transcription: %s", "the phone's" if name == "phone" else "OpenAI")
+        return self.settings()
 
     # ---- the Pebble app's side --------------------------------------------------
 
@@ -100,14 +138,19 @@ class Ring:
             log.info("test event received")
             return 200, "ok: the ring service got the test event"
         text = (fields.get("transcription") or "").strip()
+        self.phone_text_seen = "transcription" in fields
         audio = files.get("audio")
-        if audio and self.transcribe:
+        source, took = "phone", 0.0
+        if audio and self.transcribe and not (self.transcriber == "phone" and text):
+            started = time.monotonic()
             try:
                 text = self.transcribe(audio[1], audio[0]).strip() or text
+                source = "OpenAI"
             except Exception as e:
                 log.warning("OpenAI couldn't transcribe a note: %s", e)
                 if not text:
                     return 502, f"couldn't transcribe it: {e}"  # 5xx: the app tries again
+            took = time.monotonic() - started
         if not text:
             if audio:
                 return 200, "nothing heard"
@@ -125,7 +168,9 @@ class Ring:
                     self._add(now, "send", steer=True)
                 elif send:
                     self._add(now, "send")
-        log.info("a note (%d words%s)", len(text.split()), ", send" if trigger == SEND_TRIGGER else "")
+        log.info("a note (%d words%s), words from %s%s, %.1fs after the phone sent it",
+                 len(text.split()), ", send" if trigger == SEND_TRIGGER else "", source,
+                 f" ({took:.1f}s)" if source == "OpenAI" else "", max(0.0, now - stamp + took))
         return 200, "ok"
 
     def _add(self, now: float, kind: str, text: str | None = None, steer: bool = False) -> None:

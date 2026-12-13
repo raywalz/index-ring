@@ -1,11 +1,13 @@
 import hashlib
 import hmac
 import json
+import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
 from email.message import Message
+from pathlib import Path
 
 from indexring.ring import Ring
 from indexring.server import serve_api, serve_webhook
@@ -123,6 +125,29 @@ class RingTests(unittest.TestCase):
         self.assertEqual(self.post(None, audio=True, delivery="retry-me")[0], 200)
         self.assertEqual(self.events()[-1], ("text", "Second try"))
 
+    def test_the_phone_setting_uses_the_phones_words_and_openai_only_without_them(self):
+        heard = []
+        self.ring.transcribe = lambda audio, name: heard.append(name) or "From OpenAI"
+        self.assertEqual(self.ring.settings()["phone_text_seen"], None)
+        self.ring.set_transcriber("phone")
+        self.post("From the phone", audio=True)
+        self.assertEqual(heard, [])
+        self.assertEqual(self.ring.settings()["phone_text_seen"], True)
+        self.post(None, audio=True)  # the Pebble app set to send only the recording
+        self.assertEqual(heard, ["r.m4a"])
+        self.assertEqual(self.ring.settings()["phone_text_seen"], False)
+        self.assertEqual(self.events(), [("text", "From the phone"), ("text", "From OpenAI")])
+
+    def test_the_setting_is_kept_across_restarts(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            ring = Ring(SECRET, state_path=path)
+            self.assertEqual(ring.settings()["transcriber"], "openai")
+            ring.set_transcriber("phone")
+            self.assertEqual(Ring(SECRET, state_path=path).settings()["transcriber"], "phone")
+            with self.assertRaises(ValueError):
+                ring.set_transcriber("siri")
+
     def test_test_event(self):
         self.assertEqual(self.post("Test transcription", test=True)[0], 200)
         self.assertEqual(self.events(), [("test", None)])
@@ -146,6 +171,15 @@ class RingTests(unittest.TestCase):
             base = f"http://127.0.0.1:{api.server_address[1]}"
             with urllib.request.urlopen(f"{base}/v1/ring?app=beeper&after=0", timeout=5) as resp:
                 self.assertEqual([e["text"] for e in json.loads(resp.read())["events"]], ["hi there"])
+            r = urllib.request.Request(f"{base}/v1/settings", data=b'{"transcriber": "phone"}', method="POST")
+            with urllib.request.urlopen(r, timeout=5) as resp:
+                self.assertEqual(json.loads(resp.read())["transcriber"], "phone")
+            with urllib.request.urlopen(f"{base}/v1/settings", timeout=5) as resp:
+                self.assertEqual(json.loads(resp.read())["transcriber"], "phone")
+            bad = urllib.request.Request(f"{base}/v1/settings", data=b'{"transcriber": "x"}', method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(bad, timeout=5)
+            self.assertEqual(e.exception.code, 400)
             with self.assertRaises(urllib.error.HTTPError) as e:  # not on the published port
                 urllib.request.urlopen(f"http://127.0.0.1:{hook.server_address[1]}/v1/ring", timeout=5)
             self.assertEqual(e.exception.code, 404)
