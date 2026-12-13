@@ -52,9 +52,9 @@ With `RING_FALLBACK_COMMAND` set, a note no app takes runs that command with the
 words on its stdin, one run per note (say, a script that starts a new thread). Its
 sends, clears and tests are taken too, so an app opened later doesn't act on them.
 
-- **E-reader offline** (no app has polled in the last 10 seconds: it's off, asleep or
+- **E-reader offline** (no app has polled in the last 8 seconds: it's off, asleep or
   off the network): the command runs at once.
-- **E-reader online**: the open app has 10 seconds to take the note; if none does, the
+- **E-reader online**: the open app has 8 seconds to take the note; if none does, the
   command runs then.
 
 The log has each run's first line of output.

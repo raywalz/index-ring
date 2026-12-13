@@ -159,7 +159,7 @@ class RingTests(unittest.TestCase):
         self.events()  # T3 KOde polls: the e-reader is online
         self.now += 1
         self.post("Check the build")
-        self.now += 8
+        self.now += 6
         self.assertTrue(self.ring.online())
         self.assertEqual(self.ring.take_unclaimed(), [])  # still waiting for the app
         self.assertEqual(self.events(app="beeper"), [("text", "Check the build")])
@@ -169,14 +169,14 @@ class RingTests(unittest.TestCase):
     def test_online_but_no_app_takes_it_after_the_wait(self):
         self.events(app="beeper")
         self.post("Book a table")
-        self.now += 9
+        self.now += 7
         self.assertEqual(self.ring.take_unclaimed(), [])
         self.now += 1
         self.assertEqual(self.ring.take_unclaimed(), ["Book a table"])
 
-    def test_the_e_reader_goes_offline_after_ten_seconds_without_a_poll(self):
+    def test_the_e_reader_goes_offline_after_eight_seconds_without_a_poll(self):
         self.events()
-        self.now += 11
+        self.now += 9
         self.post("Call the dentist")
         self.assertEqual(self.ring.take_unclaimed(), ["Call the dentist"])
 
