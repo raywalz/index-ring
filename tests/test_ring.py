@@ -148,6 +148,49 @@ class RingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ring.set_transcriber("siri")
 
+    def test_offline_a_note_goes_to_the_fallback_at_once(self):
+        self.post("Plan the trip. Send it.")  # no app has polled: the e-reader is offline
+        self.assertFalse(self.ring.online())
+        self.assertEqual(self.ring.take_unclaimed(), ["Plan the trip"])
+        self.assertEqual(self.ring.take_unclaimed(), [])  # once
+        self.assertEqual(self.events(), [])  # an app opened later gets neither the words nor the send
+
+    def test_online_an_app_has_the_wait_to_take_it(self):
+        self.events()  # T3 KOde polls: the e-reader is online
+        self.now += 1
+        self.post("Check the build")
+        self.now += 8
+        self.assertTrue(self.ring.online())
+        self.assertEqual(self.ring.take_unclaimed(), [])  # still waiting for the app
+        self.assertEqual(self.events(app="beeper"), [("text", "Check the build")])
+        self.now += 5
+        self.assertEqual(self.ring.take_unclaimed(), [])  # the app took it
+
+    def test_online_but_no_app_takes_it_after_the_wait(self):
+        self.events(app="beeper")
+        self.post("Book a table")
+        self.now += 9
+        self.assertEqual(self.ring.take_unclaimed(), [])
+        self.now += 1
+        self.assertEqual(self.ring.take_unclaimed(), ["Book a table"])
+
+    def test_the_e_reader_goes_offline_after_ten_seconds_without_a_poll(self):
+        self.events()
+        self.now += 11
+        self.post("Call the dentist")
+        self.assertEqual(self.ring.take_unclaimed(), ["Call the dentist"])
+
+    def test_the_fallback_thread_runs_each_note(self):
+        got, done = [], threading.Event()
+
+        def run(words):
+            got.append(words)
+            done.set()
+        self.ring.start_fallback(run, every=0.05)
+        self.post("Start a thread about the ring")
+        self.assertTrue(done.wait(5))
+        self.assertEqual(got, ["Start a thread about the ring"])
+
     def test_test_event(self):
         self.assertEqual(self.post("Test transcription", test=True)[0], 200)
         self.assertEqual(self.events(), [("test", None)])

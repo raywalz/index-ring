@@ -46,6 +46,19 @@ turn on Sign requests, and use `RING_WEBHOOK_SECRET` as the signing secret.
 As a user service: `cp contrib/index-ring.service ~/.config/systemd/user/` and
 `systemctl --user enable --now index-ring`.
 
+## Notes no app takes
+
+With `RING_FALLBACK_COMMAND` set, a note no app takes runs that command with the note's
+words on its stdin, one run per note (say, a script that starts a new thread). Its
+sends, clears and tests are taken too, so an app opened later doesn't act on them.
+
+- **E-reader offline** (no app has polled in the last 10 seconds: it's off, asleep or
+  off the network): the command runs at once.
+- **E-reader online**: the open app has 10 seconds to take the note; if none does, the
+  command runs then.
+
+The log has each run's first line of output.
+
 ## The apps' side
 
 `GET /v1/ring?app=beeper&after=N&timeout=0` returns `{"events": [...], "last": M}`.

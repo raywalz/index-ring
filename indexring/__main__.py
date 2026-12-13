@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import shlex
+import subprocess
 import threading
 from pathlib import Path
 
@@ -29,6 +31,22 @@ def load_dotenv(path: Path) -> None:
         os.environ.setdefault(k.strip(), v)
 
 
+def run_command(argv: list[str]):
+    """run(words) for the fallback: the command, with the words on its stdin."""
+    def run(words: str) -> None:
+        try:
+            r = subprocess.run(argv, input=words, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            logging.warning("fallback command failed: %s", e)
+            return
+        out = (r.stdout.strip() or r.stderr.strip())[:200]
+        if r.returncode:
+            logging.warning("fallback command exited %d: %s", r.returncode, out)
+        else:
+            logging.info("fallback command: %s", out or "done")
+    return run
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="indexring")
     ap.add_argument("--env", type=Path, default=REPO / ".env",
@@ -47,6 +65,11 @@ def main() -> None:
                 language=env.get("RING_LANGUAGE", "") or "en",
                 state_path=Path(env.get("RING_STATE", "") or REPO / "state.json"))
     port, api_port = int(env.get("RING_PORT", "8792")), int(env.get("RING_API_PORT", "8793"))
+    fallback = shlex.split(env.get("RING_FALLBACK_COMMAND", "").strip())
+    if fallback:
+        fallback[0] = os.path.expanduser(fallback[0])
+        ring.start_fallback(run_command(fallback))
+        logging.info("notes no app takes go to %s", " ".join(fallback))
     hook = serve_webhook(ring, "127.0.0.1", port)
     api = serve_api(ring, "127.0.0.1", api_port)
     threading.Thread(target=hook.serve_forever, daemon=True, name="webhook").start()

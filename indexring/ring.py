@@ -15,6 +15,11 @@ send at once), "clear" for "scratch that", and "test" for the app's test button.
 Apps poll for them (wait()). Each names itself, and the first app to be handed an event
 claims it: no other app sees it after that. Only the app open on the device polls, so a
 note goes to that app and to no other, even one opened a minute later.
+
+With a fallback (start_fallback()), notes no app takes go to it instead: each note's
+words go to the fallback (a command that starts a new thread, say). When no app has
+polled in the last ONLINE_WINDOW seconds, the e-reader is offline and the note goes to
+the fallback at once; otherwise the open app has CLAIM_WAIT seconds to take it.
 """
 
 from __future__ import annotations
@@ -42,6 +47,9 @@ SKEW = 300  # seconds a signed request's timestamp may be off
 KEEP_EVENTS = 600.0  # a note waits this long for an app to pick it up
 KEEP_DELIVERIES = 3600.0  # the app retries a failed delivery for about 10 minutes
 SEND_TRIGGER = "double-click-hold"
+ONLINE_WINDOW = 10.0  # an app polled this recently: the e-reader is online (apps poll every 3s)
+CLAIM_WAIT = 10.0  # while it's online, a note waits this long for an app before the fallback
+FALLBACK = "fallback"  # the claim the fallback puts on the events it takes
 TRANSCRIBERS = ("openai", "phone")
 TRANSCRIBE_URL = "https://api.openai.com/v1/audio/transcriptions"
 _CLEAR = re.compile(r"^\W*(scratch that|clear it|start over)\W*$", re.I)
@@ -71,6 +79,7 @@ class Ring:
         self.events: list[dict] = []  # each with "app": the app that claimed it, or None
         self.deliveries: dict[str, float] = {}
         self.last_n = 0
+        self.polled: dict[str, float] = {}  # app -> when it last polled (clock())
         # The apps' settings, kept across restarts in state_path (if given).
         self.state_path = state_path
         self.transcriber = "openai"
@@ -192,6 +201,8 @@ class Ring:
         `last`: what to pass as `after` next time."""
         deadline = time.monotonic() + timeout
         with self.cond:
+            if app:
+                self.polled[app] = self.clock()
             while True:
                 now_ms = self.clock() * 1000
                 events = [e for e in self.events if e["n"] > after and now_ms - e["n"] <= KEEP_EVENTS * 1000
@@ -204,6 +215,43 @@ class Ring:
                 e["app"] = app
             return {"events": [{k: v for k, v in e.items() if k != "app"} for e in events],
                     "last": max([after, *(e["n"] for e in events)])}
+
+    # ---- the fallback -------------------------------------------------------------
+
+    def online(self) -> bool:
+        """Whether an app has polled lately, so the e-reader is on and reachable."""
+        now = self.clock()
+        return any(now - t <= ONLINE_WINDOW for t in self.polled.values())
+
+    def take_unclaimed(self) -> list[str]:
+        """Claim for the fallback what no app has taken: everything at once while the
+        e-reader is offline, else what has waited CLAIM_WAIT seconds. Returns the words of
+        the notes taken, oldest first; their sends, clears and tests are taken too, so an
+        app opened later doesn't act on them."""
+        with self.cond:
+            online = self.online()
+            now_ms = self.clock() * 1000
+            taken = [e for e in self.events if e["app"] is None
+                     and (not online or now_ms - e["n"] >= CLAIM_WAIT * 1000)]
+            for e in taken:
+                e["app"] = FALLBACK
+            if taken:
+                log.info("%d event(s) no app took (e-reader %s): to the fallback", len(taken),
+                         "online" if online else "offline")
+            return [e["text"] for e in taken if e["kind"] == "text"]
+
+    def start_fallback(self, run, every: float = 1.0) -> threading.Thread:
+        """A daemon thread handing what no app takes to run(words), one call per note,
+        each on its own thread (a slow command doesn't hold up the next note)."""
+        def loop():
+            while True:
+                with self.cond:
+                    self.cond.wait(every)  # a new note wakes it at once
+                for words in self.take_unclaimed():
+                    threading.Thread(target=run, args=(words,), daemon=True, name="fallback-run").start()
+        t = threading.Thread(target=loop, daemon=True, name="fallback")
+        t.start()
+        return t
 
     def _openai(self, audio: bytes, filename: str) -> str:
         """One recording through OpenAI's transcription endpoint."""
