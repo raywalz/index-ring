@@ -73,3 +73,7 @@ changes it; it's kept in `state.json` (`RING_STATE`) across restarts.
 ## Tests
 
     python3 -m unittest discover -s tests -t .
+
+## License
+
+MIT. See [LICENSE](LICENSE).
